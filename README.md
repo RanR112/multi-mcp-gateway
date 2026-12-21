@@ -48,7 +48,10 @@ Token upstream disimpan di store tersebut; jaga akses ke store dan env var.
 `/(.*)` ke `/api/mcp` supaya satu fungsi melayani UI (`/`), API dashboard (`/admin/api/*`),
 callback OAuth (`/admin/oauth/callback`), health (`/healthz`), dan MCP (`/mcp`).
 Env var yang diperlukan: `MMG_AUTH_TOKEN`, plus kredensial Vercel KV/Upstash Redis.
-Config deployment ada di `mmg.vercel.toml` (ditanam saat build).
+Config deployment ada di `mmg.vercel.toml` (ditanam saat build). Timeout koneksi/discovery
+diset longgar (25 detik) dan `maxDuration` fungsi 60 detik karena upstream serverless bisa
+cold start lebih lama. Setiap request menyinkronkan registry dari store bersama sehingga
+connector, token OAuth, dan izin tool konsisten di semua instance.
 
 ## Uji
 

@@ -147,7 +147,7 @@ async fn build_app() -> anyhow::Result<Router> {
     let ready_secs = std::env::var("MMG_READY_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(10);
+        .unwrap_or(30);
     let token_bytes = token.into_bytes();
     let state = App {
         registry: registry.clone(),
@@ -159,8 +159,7 @@ async fn build_app() -> anyhow::Result<Router> {
     // termasuk /mcp dan /mcp/ (rewrite Vercel meneruskan path asli).
     let guarded = Router::new()
         .fallback_service(mcp)
-        .layer(middleware::from_fn_with_state(state.clone(), wait_ready))
-        .layer(middleware::from_fn_with_state(state.clone(), require_bearer));
+        .layer(middleware::from_fn_with_state(state.clone(), guard_mcp));
 
     let admin_state = AdminState::new(registry.clone(), store.clone(), token_bytes);
 
@@ -174,27 +173,29 @@ async fn build_app() -> anyhow::Result<Router> {
         .merge(guarded))
 }
 
-async fn require_bearer(State(app): State<App>, req: Request, next: Next) -> Response {
+/// Guard endpoint MCP:
+/// 1. cek bearer token;
+/// 2. sinkronkan state dari store bersama (connector/kredensial/izin dari instance lain);
+/// 3. tunggu sebentar sampai tidak ada upstream yang masih `Connecting`.
+async fn guard_mcp(State(app): State<App>, req: Request, next: Next) -> Response {
     let presented = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
     let ok = presented.is_some_and(|t| bool::from(t.as_bytes().ct_eq(app.token.as_slice())));
-    if ok {
-        next.run(req).await
-    } else {
-        (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "unauthorized").into_response()
+    if !ok {
+        return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "unauthorized")
+            .into_response();
     }
-}
-
-/// Tunggu sampai tidak ada upstream yang masih `Connecting` (atau timeout).
-async fn wait_ready(State(app): State<App>, req: Request, next: Next) -> Response {
+    if let Err(e) = app.registry.sync_from_store().await {
+        tracing::warn!(error = %e, "gagal sinkronisasi state dari store");
+    }
     let deadline = tokio::time::Instant::now() + app.ready_timeout;
     while app.registry.status().iter().any(|s| s.state == Health::Connecting)
         && tokio::time::Instant::now() < deadline
     {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
     next.run(req).await
 }

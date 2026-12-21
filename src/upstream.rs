@@ -354,7 +354,7 @@ impl Upstream {
         let peer = service.peer().clone();
         let mut tick = tokio::time::interval(Duration::from_secs(gw.health_check_interval_secs));
         tick.tick().await; // tick pertama langsung selesai; lewati
-        let probe_timeout = Duration::from_secs(gw.connect_timeout_secs.clamp(2, 15));
+        let probe_timeout = Duration::from_secs(gw.connect_timeout_secs.clamp(2, 30));
         let mut failures = 0u32;
 
         loop {

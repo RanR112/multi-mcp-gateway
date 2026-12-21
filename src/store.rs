@@ -117,7 +117,10 @@ impl Store {
             return Self::Redis {
                 url: url.trim_end_matches('/').to_string(),
                 token,
-                http: reqwest::Client::new(),
+                http: reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new()),
             };
         }
 
@@ -258,6 +261,26 @@ impl Store {
                 let n = self.redis(json!(["DEL", key])).await?;
                 Ok(n.as_i64().unwrap_or(0) > 0)
             }
+        }
+    }
+
+    /// Lock singkat terdistribusi (Redis `SET NX EX`). Untuk file/memori lokal
+    /// dianggap selalu berhasil karena proses tunggal (diserialisasi Mutex di pemanggil).
+    pub async fn try_lock(&self, key: &str, ttl: Duration) -> bool {
+        match self {
+            Self::Redis { .. } => {
+                let r = self
+                    .redis(json!(["SET", key, "1", "NX", "EX", ttl.as_secs().max(1)]))
+                    .await;
+                matches!(r, Ok(Value::String(ref s)) if s == "OK")
+            }
+            _ => true,
+        }
+    }
+
+    pub async fn unlock(&self, key: &str) {
+        if matches!(self, Self::Redis { .. }) {
+            let _ = self.redis(json!(["DEL", key])).await;
         }
     }
 

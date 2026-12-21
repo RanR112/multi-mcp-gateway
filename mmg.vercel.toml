@@ -8,8 +8,12 @@ allowed_hosts = ["multi-mcp-gateway.vercel.app"] # ganti jika domain berbeda
 
 [gateway]
 separator = "__"
-connect_timeout_secs = 8
+connect_timeout_secs = 25
 call_timeout_secs = 50
+health_check_interval_secs = 30
+health_check_max_failures = 3
+reconnect_min_secs = 2
+reconnect_max_secs = 15
 
 # Upstream tidak lagi ditulis statis di sini: tambahkan lewat dashboard UI (tombol Add MCP).
 # State connector, token OAuth, dan izin tool disimpan di Vercel KV / Upstash Redis

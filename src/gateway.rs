@@ -7,7 +7,10 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -77,6 +80,9 @@ pub struct Registry {
     cancels: Mutex<HashMap<String, CancellationToken>>,
     /// connector id -> (nama tool asli -> allow/ask/deny)
     permissions: RwLock<HashMap<String, BTreeMap<String, String>>>,
+    /// Fingerprint data connector dinamis yang terakhir diterapkan di instance ini.
+    dynamic_meta: Mutex<HashMap<String, String>>,
+    started: AtomicBool,
     store: Arc<Store>,
 }
 
@@ -96,6 +102,8 @@ impl Registry {
             shutdown: CancellationToken::new(),
             cancels: Mutex::new(HashMap::new()),
             permissions: RwLock::new(HashMap::new()),
+            dynamic_meta: Mutex::new(HashMap::new()),
+            started: AtomicBool::new(false),
             store,
         });
         reg.rebuild();
@@ -110,31 +118,86 @@ impl Registry {
         &self.cfg.gateway.separator
     }
 
-    /// Muat izin + connector dinamis dari state yang dipersistensikan.
+    /// Muat connector dinamis + izin dari state yang dipersistensikan.
     pub async fn hydrate(self: &Arc<Self>, state: PersistedState) {
-        {
-            let mut perms = self.permissions.write().unwrap();
-            for c in &state.connectors {
-                if !c.permissions.is_empty() {
-                    perms.insert(c.id.clone(), c.permissions.clone());
-                }
-            }
-            for (id, map) in &state.permissions {
-                perms.insert(id.clone(), map.clone());
-            }
-        }
-        for c in &state.connectors {
-            let exists = self.upstreams.read().unwrap().iter().any(|u| u.id() == c.id);
-            if exists {
-                continue;
-            }
-            if let Err(e) = self.add_dynamic(c) {
-                tracing::warn!(connector = %c.id, error = %e, "gagal memuat connector dari state");
-            }
-        }
+        self.reconcile(&state);
     }
 
-    /// Tambahkan connector dinamis dan langsung jalankan supervisornya.
+    /// Sinkronkan registry instance ini dengan store bersama.
+    /// Dipanggil di awal request (terutama di serverless) supaya perubahan connector,
+    /// kredensial OAuth, dan izin dari instance lain langsung terlihat.
+    pub async fn sync_from_store(self: &Arc<Self>) -> Result<()> {
+        let state = self.store.load().await?;
+        self.reconcile(&state);
+        Ok(())
+    }
+
+    fn fingerprint(rec: &StoredConnector) -> String {
+        format!(
+            "{}|{}|{}",
+            rec.name,
+            rec.url,
+            serde_json::to_string(&rec.auth).unwrap_or_default()
+        )
+    }
+
+    /// Rekonsiliasi daftar upstream + izin di memori dengan state di store.
+    pub fn reconcile(self: &Arc<Self>, state: &PersistedState) {
+        let desired: HashMap<&str, &StoredConnector> =
+            state.connectors.iter().map(|c| (c.id.as_str(), c)).collect();
+
+        // Hapus connector dinamis yang sudah tidak ada di store.
+        let existing_ids: Vec<String> = self
+            .upstreams
+            .read()
+            .unwrap()
+            .iter()
+            .map(|u| u.id().to_string())
+            .collect();
+        for id in existing_ids {
+            if self.is_static(&id) {
+                continue;
+            }
+            if !desired.contains_key(id.as_str()) {
+                self.stop_upstream(&id);
+                self.dynamic_meta.lock().unwrap().remove(&id);
+            }
+        }
+
+        // Tambah connector baru atau terapkan perubahan nama/url/auth.
+        for rec in &state.connectors {
+            if self.is_static(&rec.id) {
+                continue;
+            }
+            let fp = Self::fingerprint(rec);
+            let applied = self.dynamic_meta.lock().unwrap().get(&rec.id).cloned();
+            if self.upstream(&rec.id).is_some() && applied.as_deref() == Some(fp.as_str()) {
+                continue;
+            }
+            if self.upstream(&rec.id).is_some() {
+                self.stop_upstream(&rec.id);
+            }
+            if let Err(e) = self.add_dynamic(rec) {
+                tracing::warn!(connector = %rec.id, error = %e, "gagal menerapkan connector dari state");
+            }
+        }
+
+        // Izin tool: store adalah sumber kebenaran.
+        let mut perms = HashMap::new();
+        for rec in &state.connectors {
+            if !rec.permissions.is_empty() {
+                perms.insert(rec.id.clone(), rec.permissions.clone());
+            }
+        }
+        for (id, map) in &state.permissions {
+            perms.insert(id.clone(), map.clone());
+        }
+        *self.permissions.write().unwrap() = perms;
+
+        self.rebuild();
+    }
+
+    /// Tambahkan connector dinamis dan (bila registry sudah berjalan) jalankan supervisornya.
     pub fn add_dynamic(self: &Arc<Self>, rec: &StoredConnector) -> Result<Arc<Upstream>> {
         if self.upstreams.read().unwrap().iter().any(|u| u.id() == rec.id) {
             bail!("connector '{}' sudah ada", rec.id);
@@ -143,32 +206,42 @@ impl Registry {
         let ucfg = upstream_config_from_record(rec);
         let up = Upstream::new(ucfg, &self.cfg.gateway, Some(auth));
         self.upstreams.write().unwrap().push(up.clone());
+        self.dynamic_meta
+            .lock()
+            .unwrap()
+            .insert(rec.id.clone(), Self::fingerprint(rec));
         self.permissions
             .write()
             .unwrap()
             .entry(rec.id.clone())
             .or_insert_with(|| rec.permissions.clone());
-        self.spawn_supervisor(up.clone());
+        if self.started.load(Ordering::SeqCst) {
+            self.spawn_supervisor(up.clone());
+        }
         self.rebuild();
         Ok(up)
     }
 
-    /// Tambahkan/ ganti upstream (dipakai setelah OAuth selesai).
+    /// Ganti upstream dinamis (mis. setelah OAuth selesai) tanpa menghapus izin tool.
     pub fn replace_dynamic(self: &Arc<Self>, rec: &StoredConnector) -> Result<()> {
-        self.remove(&rec.id);
+        self.stop_upstream(&rec.id);
         self.add_dynamic(rec)?;
         Ok(())
     }
 
-    pub fn remove(&self, id: &str) -> bool {
+    fn stop_upstream(&self, id: &str) -> bool {
         if let Some(cancel) = self.cancels.lock().unwrap().remove(id) {
             cancel.cancel();
         }
         let mut ups = self.upstreams.write().unwrap();
         let before = ups.len();
         ups.retain(|u| u.id() != id);
-        let removed = ups.len() != before;
-        drop(ups);
+        ups.len() != before
+    }
+
+    pub fn remove(&self, id: &str) -> bool {
+        let removed = self.stop_upstream(id);
+        self.dynamic_meta.lock().unwrap().remove(id);
         self.permissions.write().unwrap().remove(id);
         if removed {
             self.rebuild();
@@ -206,8 +279,12 @@ impl Registry {
 
     /// Jalankan satu supervisor per upstream yang ada saat ini.
     pub fn start(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
+        self.started.store(true, Ordering::SeqCst);
         let ups = self.upstreams.read().unwrap().clone();
-        ups.into_iter().map(|up| self.spawn_supervisor(up)).collect()
+        ups.into_iter()
+            .filter(|up| !self.cancels.lock().unwrap().contains_key(up.id()))
+            .map(|up| self.spawn_supervisor(up))
+            .collect()
     }
 
     fn spawn_supervisor(self: &Arc<Self>, up: Arc<Upstream>) -> tokio::task::JoinHandle<()> {

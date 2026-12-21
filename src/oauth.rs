@@ -247,10 +247,7 @@ pub async fn exchange_code(
         .get("refresh_token")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let expires_at = value
-        .get("expires_in")
-        .and_then(Value::as_i64)
-        .map(|secs| now() + secs);
+    let expires_at = crate::auth::parse_expires_in(&value).map(|secs| now() + secs);
     Ok(TokenResponse {
         access_token,
         refresh_token,

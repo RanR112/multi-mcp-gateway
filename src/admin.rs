@@ -39,7 +39,10 @@ impl AdminState {
             registry,
             store,
             token: Arc::new(token),
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
         })
     }
 }
@@ -54,7 +57,7 @@ pub fn api_router(state: Arc<AdminState>) -> Router {
         .route("/admin/api/connectors/{id}/oauth/start", post(oauth_start))
         .route("/admin/api/connectors/{id}/approve", post(approve_once))
         .route("/admin/api/connectors/{id}/reconnect", post(reconnect))
-        .layer(middleware::from_fn_with_state(state.clone(), require_bearer))
+        .layer(middleware::from_fn_with_state(state.clone(), admin_guard))
         .with_state(state)
 }
 
@@ -65,18 +68,23 @@ pub fn callback_router(state: Arc<AdminState>) -> Router {
         .with_state(state)
 }
 
-async fn require_bearer(State(state): State<Arc<AdminState>>, req: Request, next: Next) -> Response {
+/// Guard API dashboard: cek bearer token, lalu sinkronkan state dari store bersama
+/// supaya instance mana pun melihat connector/kredensial/izin yang sama.
+async fn admin_guard(State(state): State<Arc<AdminState>>, req: Request, next: Next) -> Response {
     let presented = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
     let ok = presented.is_some_and(|t| bool::from(t.as_bytes().ct_eq(state.token.as_slice())));
-    if ok {
-        next.run(req).await
-    } else {
-        (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "unauthorized").into_response()
+    if !ok {
+        return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "unauthorized")
+            .into_response();
     }
+    if let Err(e) = state.registry.sync_from_store().await {
+        tracing::warn!(error = %e, "gagal sinkronisasi state dari store");
+    }
+    next.run(req).await
 }
 
 pub async fn ui_index() -> impl IntoResponse {
