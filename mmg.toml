@@ -1,0 +1,36 @@
+# Contoh konfigurasi produksi. Salin ke mmg.toml, lalu jalankan:
+#   export MMG_AUTH_TOKEN="$(openssl rand -hex 32)"
+#   export SB_TOKEN=...  IRIS_TOKEN=...
+#   multi-mcp-gateway --config mmg.toml
+[server]
+listen = "0.0.0.0:8080"          # taruh di belakang reverse proxy HTTPS (Caddy/nginx)
+path = "/mcp"
+auth_token_env = "MMG_AUTH_TOKEN"
+allowed_hosts = ["https://multi-mcp-gateway.vercel.app/"]   # domain publik gateway (wajib saat non-loopback)
+
+[gateway]
+separator = "__"
+health_check_interval_secs = 10
+
+[[upstreams]]
+id = "sb"
+name = "Second Brain"
+transport = "streamable_http"
+url = "https://randy-second-brain-mcp.vercel.app/mcp/"
+# bearer_token_env = "SB_TOKEN"   # aktifkan jika upstream butuh token
+# deny_tools = ["delete_note"]
+
+[[upstreams]]
+id = "iris"
+name = "Iris"
+transport = "streamable_http"
+url = "https://iris-mcp.vercel.app/mcp/"
+# bearer_token_env = "IRIS_TOKEN"
+
+# Contoh upstream stdio (di Windows pakai "npx.cmd"):
+# [[upstreams]]
+# id = "fs"
+# transport = "stdio"
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "/data"]
+# enabled = false
