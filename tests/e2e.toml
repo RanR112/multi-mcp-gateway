@@ -1,0 +1,40 @@
+# Konfigurasi untuk scripts/e2e.sh (dijalankan di mesin lokal, bukan produksi).
+[server]
+listen = "127.0.0.1:9100"
+path = "/mcp"
+auth_token_env = "MMG_AUTH_TOKEN"
+
+[gateway]
+call_timeout_secs = 30
+connect_timeout_secs = 8
+reconnect_min_secs = 1
+reconnect_max_secs = 3
+health_check_interval_secs = 2
+health_check_max_failures = 2
+
+# Upstream stdio. Rahasia diteruskan dari env gateway lewat env_from.
+[[upstreams]]
+id = "sb"
+name = "Second Brain (demo)"
+transport = "stdio"
+command = "target/debug/examples/demo_upstream"
+args = ["--name", "sb", "--stdio", "--require-env", "DEMO_SECRET"]
+env_from = { DEMO_SECRET = "MMG_TEST_SECRET" }
+deny_tools = ["delete_*"]
+
+# Upstream HTTP dengan bearer token, allow-list, dan timeout pendek.
+[[upstreams]]
+id = "iris"
+name = "Iris (demo)"
+transport = "streamable_http"
+url = "http://127.0.0.1:9101/mcp"
+bearer_token_env = "IRIS_TOKEN"
+allow_tools = ["search_*", "whoami", "slow"]
+call_timeout_secs = 2
+
+# Upstream yang sengaja mati: gateway harus tetap sehat.
+[[upstreams]]
+id = "dead"
+name = "Upstream mati"
+transport = "streamable_http"
+url = "http://127.0.0.1:9199/mcp"
