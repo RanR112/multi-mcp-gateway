@@ -1,0 +1,26 @@
+# Konfigurasi untuk deployment Vercel. Tidak berisi rahasia.
+# Token klien dibaca dari env var MMG_AUTH_TOKEN (set di Vercel > Settings > Environment Variables).
+[server]
+listen = "0.0.0.0:8080"                          # tidak dipakai di Vercel; hanya untuk validasi
+path = "/mcp"
+auth_token_env = "MMG_AUTH_TOKEN"                # NAMA env var, bukan nilai token
+allowed_hosts = ["multi-mcp-gateway.vercel.app"] # ganti jika domain berbeda
+
+[gateway]
+separator = "__"
+connect_timeout_secs = 8
+call_timeout_secs = 50
+
+[[upstreams]]
+id = "sb"
+name = "Second Brain"
+transport = "streamable_http"
+url = "https://randy-second-brain-mcp.vercel.app/mcp/"
+# bearer_token_env = "SB_TOKEN"
+
+[[upstreams]]
+id = "iris"
+name = "Iris"
+transport = "streamable_http"
+url = "https://iris-mcp.vercel.app/mcp/"
+# bearer_token_env = "IRIS_TOKEN"
