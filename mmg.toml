@@ -6,7 +6,7 @@
 listen = "0.0.0.0:8080"          # taruh di belakang reverse proxy HTTPS (Caddy/nginx)
 path = "/mcp"
 auth_token_env = "MMG_AUTH_TOKEN"
-allowed_hosts = ["https://multi-mcp-gateway.vercel.app/"]   # domain publik gateway (wajib saat non-loopback)
+allowed_hosts = ["multi-mcp-gateway.vercel.app"]   # domain publik gateway (wajib saat non-loopback)
 
 [gateway]
 separator = "__"
