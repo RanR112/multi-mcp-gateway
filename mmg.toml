@@ -5,7 +5,7 @@
 [server]
 listen = "0.0.0.0:8080"          # taruh di belakang reverse proxy HTTPS (Caddy/nginx)
 path = "/mcp"
-auth_token_env = "$2a$12$b9yh8Nk6FAp06bhX4An8tOlxLhYqQNEAEuE47gWdZSpK1ZwFw/rKS"
+auth_token_env = "8989372ff39f3bca0b57dbd9fd824273be7358c9f3a65392480d0ef180221ed3"
 allowed_hosts = ["mmg.contoh.com"]   # domain publik gateway (wajib saat non-loopback)
 
 [gateway]
