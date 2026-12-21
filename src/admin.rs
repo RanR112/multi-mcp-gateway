@@ -21,6 +21,7 @@ use crate::{
     namespace::public_name,
     oauth,
     store::{PersistedState, Store, StoredAuth, StoredConnector},
+    upstream::Health,
 };
 
 pub const UI_HTML: &str = include_str!("ui/index.html");
@@ -83,6 +84,19 @@ async fn admin_guard(State(state): State<Arc<AdminState>>, req: Request, next: N
     }
     if let Err(e) = state.registry.sync_from_store().await {
         tracing::warn!(error = %e, "gagal sinkronisasi state dari store");
+    }
+    // Di serverless, instance bisa dibekukan setelah respons. Untuk request dashboard
+    // (GET daftar/detail), tahan sebentar selama ada upstream yang Connecting supaya
+    // proses koneksi punya waktu selesai dan status yang ditampilkan tidak menyesatkan.
+    if req.method() == axum::http::Method::GET
+        && req.uri().path().starts_with("/admin/api/connectors")
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while state.registry.status().iter().any(|s| s.state == Health::Connecting)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
     }
     next.run(req).await
 }
