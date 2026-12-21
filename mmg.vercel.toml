@@ -11,16 +11,6 @@ separator = "__"
 connect_timeout_secs = 8
 call_timeout_secs = 50
 
-[[upstreams]]
-id = "sb"
-name = "Second Brain"
-transport = "streamable_http"
-url = "https://randy-second-brain-mcp.vercel.app/mcp/"
-bearer_token_env = "SB_TOKEN"
-
-[[upstreams]]
-id = "iris"
-name = "Iris"
-transport = "streamable_http"
-url = "https://iris-mcp.vercel.app/mcp"
-bearer_token_env = "IRIS_TOKEN"
+# Upstream tidak lagi ditulis statis di sini: tambahkan lewat dashboard UI (tombol Add MCP).
+# State connector, token OAuth, dan izin tool disimpan di Vercel KV / Upstash Redis
+# (env KV_REST_API_URL + KV_REST_API_TOKEN) atau file MMG_STATE_PATH untuk lokal.

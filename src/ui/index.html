@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi-MCP Gateway</title>
+<style>
+  :root { --bg:#0b1220; --card:#111c33; --card2:#15223d; --line:#22324f; --text:#e6edf7; --muted:#93a4bf; --accent:#4f8cff; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  button { font: inherit; cursor: pointer; border:0; border-radius:8px; padding:9px 14px; background: var(--card2); color: var(--text); border:1px solid var(--line); }
+  button:hover { border-color:#3b557f; }
+  button.primary { background: var(--accent); border-color: var(--accent); color:#fff; font-weight:600; }
+  button.primary:hover { background:#6aa0ff; }
+  button.danger { color:#fca5a5; border-color:#5b2330; }
+  button.danger:hover { background:#3a1620; }
+  button.ghost { background: transparent; }
+  button.sm { padding:5px 10px; font-size:13px; }
+  input, select { font: inherit; width:100%; padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:#0d1729; color: var(--text); outline:none; }
+  input:focus, select:focus { border-color: var(--accent); }
+  a { color:#7fb0ff; }
+  .hidden { display:none !important; }
+  .center { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+  .card { background: var(--card); border:1px solid var(--line); border-radius:14px; padding:24px; }
+  .login-card { width:100%; max-width:400px; }
+  .login-card h1 { margin:0 0 6px; font-size:22px; }
+  .login-card p { margin:0 0 18px; color: var(--muted); font-size:14px; }
+  .field { margin-bottom:14px; }
+  .field label { display:block; font-size:13px; color: var(--muted); margin-bottom:6px; }
+  .err { color:#fca5a5; font-size:13px; min-height:18px; margin-top:8px; }
+  header.top { display:flex; align-items:center; justify-content:space-between; padding:18px 28px; border-bottom:1px solid var(--line); background:#0d1629; position:sticky; top:0; z-index:5; }
+  header.top .brand { font-weight:700; font-size:18px; letter-spacing:.2px; }
+  header.top .brand span { color: var(--accent); }
+  .top-actions { display:flex; gap:10px; align-items:center; }
+  main { max-width:1000px; margin:0 auto; padding:26px 20px 60px; }
+  .banner { background:#2a2210; border:1px solid #6b5316; color:#fcd34d; padding:10px 14px; border-radius:10px; font-size:13px; margin-bottom:16px; }
+  .toast { position:fixed; right:20px; bottom:20px; background:#1c2c4a; border:1px solid #3b557f; padding:12px 16px; border-radius:10px; max-width:420px; z-index:50; font-size:14px; box-shadow:0 10px 30px rgba(0,0,0,.35); }
+  .toast.error { border-color:#7f2a35; background:#3a1620; }
+  .list { display:flex; flex-direction:column; gap:12px; }
+  .item { display:flex; align-items:center; gap:16px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  .item .info { flex:1; min-width:0; }
+  .item .name { font-weight:600; font-size:16px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .item .url { color: var(--muted); font-size:13px; margin-top:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .item .meta { color: var(--muted); font-size:12px; margin-top:6px; display:flex; gap:12px; flex-wrap:wrap; }
+  .item .actions { display:flex; gap:8px; }
+  .icon-btn { width:38px; height:38px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:17px; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:999px; font-size:11.5px; font-weight:600; border:1px solid transparent; }
+  .badge.connected { background:#0e2f1d; color:#86efac; border-color:#1c5a37; }
+  .badge.failed { background:#38151c; color:#fca5a5; border-color:#6b2533; }
+  .badge.connecting { background:#33280d; color:#fcd34d; border-color:#6b5316; }
+  .badge.disabled { background:#1c2638; color:#93a4bf; border-color:#2b3a55; }
+  .badge.auth { background:#16233c; color:#a9c4ff; border-color:#2b3f67; }
+  .empty { text-align:center; padding:60px 20px; border:1px dashed var(--line); border-radius:14px; color:var(--muted); }
+  .empty h2 { color:var(--text); margin:0 0 8px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+  .kv { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .kv .k { color:var(--muted); font-size:12px; margin-bottom:4px; }
+  .kv .v { font-size:14px; word-break:break-all; }
+  .section-title { font-size:16px; margin:26px 0 10px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+  .presets { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  table.tools { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  table.tools th, table.tools td { text-align:left; padding:12px 14px; border-bottom:1px solid var(--line); vertical-align:top; font-size:14px; }
+  table.tools th { color:var(--muted); font-size:12px; font-weight:600; background:var(--card2); }
+  table.tools tr:last-child td { border-bottom:0; }
+  table.tools .tname { font-family: ui-monospace, Consolas, monospace; font-size:13px; }
+  table.tools .tdesc { color:var(--muted); font-size:13px; margin-top:4px; }
+  table.tools td.perm { width:170px; }
+  table.tools select { padding:7px 8px; font-size:13px; }
+  .modal-backdrop { position:fixed; inset:0; background:rgba(2,6,16,.72); display:flex; align-items:center; justify-content:center; padding:20px; z-index:20; }
+  .modal { width:100%; max-width:460px; }
+  .modal h2 { margin:0 0 16px; font-size:18px; }
+  .modal .row { display:flex; gap:10px; justify-content:flex-end; margin-top:18px; }
+  .hint { color:var(--muted); font-size:12.5px; margin-top:6px; line-height:1.45; }
+  .back { margin-bottom:14px; }
+  .detail-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+  .detail-head h1 { margin:0; font-size:24px; }
+  .detail-actions { display:flex; gap:8px; flex-wrap:wrap; }
+  code { background:#0d1729; padding:1px 6px; border-radius:5px; font-size:12.5px; }
+  @media (max-width:640px) { .item { flex-direction:column; align-items:stretch; } .item .actions { justify-content:flex-end; } header.top { padding:14px 16px; } }
+</style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="login-view" class="center">
+  <div class="card login-card">
+    <h1>Multi-MCP <span style="color:var(--accent)">Gateway</span></h1>
+    <p>Masuk dengan <code>MMG_AUTH_TOKEN</code> untuk mengelola connector MCP.</p>
+    <div class="field">
+      <label for="token-input">MMG_AUTH_TOKEN</label>
+      <input id="token-input" type="password" placeholder="Masukkan token..." autocomplete="current-password">
+    </div>
+    <button id="login-btn" class="primary" style="width:100%">Masuk</button>
+    <div id="login-err" class="err"></div>
+  </div>
+</div>
+
+<!-- HOME -->
+<div id="home-view" class="hidden">
+  <header class="top">
+    <div class="brand">Multi-MCP <span>Gateway</span></div>
+    <div class="top-actions">
+      <button id="add-btn" class="primary">+ Add MCP</button>
+      <button id="logout-btn" class="ghost sm">Logout</button>
+    </div>
+  </header>
+  <main>
+    <div id="storage-banner" class="banner hidden"></div>
+    <div id="toast" class="toast hidden"></div>
+    <div id="connect-list"></div>
+  </main>
+</div>
+
+<!-- DETAIL -->
+<div id="detail-view" class="hidden">
+  <header class="top">
+    <div class="brand">Multi-MCP <span>Gateway</span></div>
+    <div class="top-actions">
+      <button id="detail-add-btn" class="primary">+ Add MCP</button>
+      <button id="detail-logout-btn" class="ghost sm">Logout</button>
+    </div>
+  </header>
+  <main>
+    <div id="detail-toast" class="toast hidden"></div>
+    <button id="back-btn" class="ghost sm back">← Kembali</button>
+    <div id="detail-body"></div>
+  </main>
+</div>
+
+<!-- ADD MODAL -->
+<div id="add-modal" class="modal-backdrop hidden">
+  <div class="card modal">
+    <h2>Tambah MCP Server</h2>
+    <div class="field">
+      <label for="add-name">Nama</label>
+      <input id="add-name" type="text" placeholder="mis. Second Brain">
+    </div>
+    <div class="field">
+      <label for="add-url">URL MCP</label>
+      <input id="add-url" type="url" placeholder="https://contoh.vercel.app/mcp">
+    </div>
+    <div class="field">
+      <label for="add-auth">Autentikasi</label>
+      <select id="add-auth">
+        <option value="none">Tanpa auth</option>
+        <option value="bearer">Bearer token</option>
+        <option value="oauth">OAuth (login di tab baru)</option>
+      </select>
+      <div id="add-auth-hint" class="hint"></div>
+    </div>
+    <div class="field hidden" id="add-token-field">
+      <label for="add-token">Token</label>
+      <input id="add-token" type="password" placeholder="Bearer token upstream">
+    </div>
+    <div id="add-err" class="err"></div>
+    <div class="row">
+      <button id="add-cancel" class="ghost">Batal</button>
+      <button id="add-submit" class="primary">Simpan</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let token = sessionStorage.getItem('mmg_token') || '';
+  let view = 'login';
+  let currentDetailId = null;
+  let detailDirty = false;
+  let pollTimer = null;
+  let toastTimer = null;
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  function showToast(msg, isError, target) {
+    const t = $(target || (view === 'detail' ? 'detail-toast' : 'toast'));
+    if (!t) return;
+    t.innerHTML = msg;
+    t.classList.toggle('error', !!isError);
+    t.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add('hidden'), 6000);
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    const res = await fetch(path, Object.assign({}, opts, { headers }));
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (res.status === 401) {
+      logout(true);
+      throw new Error('Token tidak valid / sesi berakhir.');
+    }
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function setView(v) {
+    view = v;
+    $('login-view').classList.toggle('hidden', v !== 'login');
+    $('home-view').classList.toggle('hidden', v !== 'home');
+    $('detail-view').classList.toggle('hidden', v !== 'detail');
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (v !== 'login') pollTimer = setInterval(() => {
+      if (view === 'home' && !$('add-modal').classList.contains('hidden')) return;
+      if (view === 'home') loadHome().catch(() => {});
+      if (view === 'detail' && !detailDirty) loadDetail(currentDetailId).catch(() => {});
+    }, 5000);
+  }
+
+  function logout(silent) {
+    token = '';
+    sessionStorage.removeItem('mmg_token');
+    currentDetailId = null;
+    setView('login');
+    $('token-input').value = '';
+    if (!silent) $('login-err').textContent = '';
+  }
+
+  async function login() {
+    const t = $('token-input').value.trim();
+    if (!t) { $('login-err').textContent = 'Token wajib diisi.'; return; }
+    token = t;
+    $('login-btn').disabled = true;
+    $('login-err').textContent = '';
+    try {
+      await api('/admin/api/connectors');
+      sessionStorage.setItem('mmg_token', token);
+      setView('home');
+      await loadHome();
+    } catch (e) {
+      token = '';
+      $('login-err').textContent = e.message || 'Login gagal.';
+    } finally {
+      $('login-btn').disabled = false;
+    }
+  }
+
+  // ---------------- HOME ----------------
+  async function loadHome() {
+    const data = await api('/admin/api/connectors');
+    if (view !== 'home') return;
+    const banner = $('storage-banner');
+    if (data.durable === false) {
+      banner.innerHTML = 'Penyimpanan sementara (memori instance): connector yang ditambahkan lewat UI bisa hilang saat instance Vercel dingin. Pasang Vercel KV / Upstash Redis dan set <code>KV_REST_API_URL</code> + <code>KV_REST_API_TOKEN</code>.';
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
+    const list = $('connect-list');
+    const items = data.connectors || [];
+    if (items.length === 0) {
+      list.innerHTML = `<div class="empty">
+        <h2>Belum ada MCP yang terpasang</h2>
+        <p>Tambahkan MCP server pertama Anda untuk mulai menggabungkan tools-nya di satu gateway.</p>
+        <button class="primary" id="empty-add-btn">+ Add MCP</button>
+      </div>`;
+      $('empty-add-btn').addEventListener('click', openAddModal);
+      return;
+    }
+    list.innerHTML = '<div class="list">' + items.map(itemHtml).join('') + '</div>';
+  }
+
+  function itemHtml(c) {
+    const stateCls = c.state || 'connecting';
+    const stateTxt = { connected: 'Tersambung', failed: 'Gagal', connecting: 'Menghubungkan…', disabled: 'Nonaktif' }[stateCls] || stateCls;
+    const authTxt = { none: 'No auth', bearer: 'Bearer', bearer_env: 'Bearer (env)', oauth: 'OAuth' }[c.auth] || c.auth || 'No auth';
+    const loginBtn = (c.auth === 'oauth' && c.state !== 'connected')
+      ? `<button class="sm primary" data-login="${esc(c.id)}">Login OAuth</button>` : '';
+    const lastErr = c.last_error ? `<div class="url" style="color:#fca5a5">${esc(truncate(c.last_error, 160))}</div>` : '';
+    return `<div class="item">
+      <div class="info">
+        <div class="name">${esc(c.name)} <span class="badge ${esc(stateCls)}">${esc(stateTxt)}</span> <span class="badge auth">${esc(authTxt)}</span>${c.source === 'config' ? ' <span class="badge auth">config</span>' : ''}</div>
+        <div class="url">${esc(c.url)}</div>
+        <div class="meta"><span>ID: <code>${esc(c.id)}</code></span><span>${Number(c.tool_count || 0)} tool</span><span>${esc(c.transport || 'streamable_http')}</span></div>
+        ${lastErr}
+      </div>
+      <div class="actions">
+        ${loginBtn}
+        <button class="icon-btn" title="Detail" data-detail="${esc(c.id)}">⋯</button>
+        <button class="icon-btn danger" title="Hapus" data-delete="${esc(c.id)}" data-name="${esc(c.name)}" data-removable="${c.removable ? '1' : '0'}">🗑</button>
+      </div>
+    </div>`;
+  }
+
+  function truncate(s, n) { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+  document.addEventListener('click', async (ev) => {
+    const t = ev.target.closest('button');
+    if (!t) return;
+    if (t.dataset.detail) { openDetail(t.dataset.detail); }
+    else if (t.dataset.delete) { onDelete(t.dataset.delete, t.dataset.name, t.dataset.removable === '1'); }
+    else if (t.dataset.login) { startOAuth(t.dataset.login); }
+  });
+
+  async function onDelete(id, name, removable) {
+    if (!removable) {
+      showToast('Connector ini berasal dari file konfigurasi (mmg.toml) dan tidak bisa dihapus dari UI.', true);
+      return;
+    }
+    if (!confirm(`Hapus connector "${name}"? Tool dari connector ini tidak akan tersedia lagi di gateway.`)) return;
+    try {
+      await api('/admin/api/connectors/' + encodeURIComponent(id), { method: 'DELETE' });
+      showToast('Connector dihapus.');
+      await loadHome();
+    } catch (e) { showToast(e.message, true); }
+  }
+
+  async function startOAuth(id) {
+    try {
+      const res = await api('/admin/api/connectors/' + encodeURIComponent(id) + '/oauth/start', { method: 'POST' });
+      const w = window.open(res.authorize_url, '_blank');
+      if (w) {
+        try { w.opener = null; } catch (_) {}
+        showToast('Tab login OAuth dibuka. Selesaikan login di tab baru; status akan diperbarui otomatis.');
+      } else {
+        showToast(`Popup diblokir. <a href="${esc(res.authorize_url)}" target="_blank" rel="noopener">Klik di sini untuk membuka halaman login OAuth</a>.`);
+      }
+    } catch (e) { showToast(e.message, true); }
+  }
+
+  // ---------------- ADD MODAL ----------------
+  function openAddModal() {
+    $('add-name').value = '';
+    $('add-url').value = '';
+    $('add-auth').value = 'none';
+    $('add-token').value = '';
+    $('add-err').textContent = '';
+    updateAuthHint();
+    $('add-modal').classList.remove('hidden');
+    $('add-name').focus();
+  }
+  function closeAddModal() { $('add-modal').classList.add('hidden'); }
+  function updateAuthHint() {
+    const v = $('add-auth').value;
+    $('add-token-field').classList.toggle('hidden', v !== 'bearer');
+    const hints = {
+      none: 'Server MCP tanpa autentikasi.',
+      bearer: 'Anda perlu menyiapkan bearer token dari server MCP tujuan.',
+      oauth: 'Gateway akan mendaftarkan diri sebagai OAuth client, lalu membuka tab baru untuk login. Setelah login berhasil, MCP otomatis tersambung.'
+    };
+    $('add-auth-hint').textContent = hints[v] || '';
+  }
+  $('add-auth').addEventListener('change', updateAuthHint);
+  $('add-cancel').addEventListener('click', closeAddModal);
+  $('add-btn').addEventListener('click', openAddModal);
+  $('detail-add-btn').addEventListener('click', openAddModal);
+  $('add-modal').addEventListener('click', (e) => { if (e.target === $('add-modal')) closeAddModal(); });
+
+  $('add-submit').addEventListener('click', async () => {
+    const body = {
+      name: $('add-name').value.trim(),
+      url: $('add-url').value.trim(),
+      auth_type: $('add-auth').value,
+      token: $('add-token').value.trim(),
+    };
+    $('add-err').textContent = '';
+    if (!body.name || !body.url) { $('add-err').textContent = 'Nama dan URL wajib diisi.'; return; }
+    $('add-submit').disabled = true;
+    try {
+      const res = await api('/admin/api/connectors', { method: 'POST', body: JSON.stringify(body) });
+      closeAddModal();
+      if (view === 'detail') { setView('home'); }
+      await loadHome();
+      if (res.needs_oauth) {
+        await startOAuth(res.id);
+      } else {
+        showToast('Connector ditambahkan. Gateway sedang menghubungkan…');
+      }
+    } catch (e) {
+      $('add-err').textContent = e.message;
+    } finally {
+      $('add-submit').disabled = false;
+    }
+  });
+
+  // ---------------- DETAIL ----------------
+  async function openDetail(id) {
+    currentDetailId = id;
+    detailDirty = false;
+    setView('detail');
+    $('detail-body').innerHTML = '<div class="card">Memuat…</div>';
+    await loadDetail(id);
+  }
+
+  async function loadDetail(id) {
+    if (!id) return;
+    const data = await api('/admin/api/connectors/' + encodeURIComponent(id));
+    if (view !== 'detail' || currentDetailId !== id) return;
+    renderDetail(data);
+  }
+
+  function renderDetail(data) {
+    const c = data.connector;
+    const st = c.status || {};
+    const stateCls = st.state || c.state || 'connecting';
+    const stateTxt = { connected: 'Tersambung', failed: 'Gagal', connecting: 'Menghubungkan…', disabled: 'Nonaktif' }[stateCls] || stateCls;
+    const authTxt = { none: 'No auth', bearer: 'Bearer token', bearer_env: 'Bearer token (env)', oauth: 'OAuth' }[c.auth_kind || c.auth] || c.auth;
+    const tools = data.tools || [];
+    const detailActions = [];
+    if ((c.auth_kind || c.auth) === 'oauth') detailActions.push('<button id="d-oauth" class="primary sm">Login ulang OAuth</button>');
+    detailActions.push('<button id="d-reconnect" class="sm">Reconnect</button>');
+    if (c.removable) detailActions.push('<button id="d-delete" class="danger sm">Hapus connector</button>');
+
+    $('detail-body').innerHTML = `
+      <div class="detail-head">
+        <div>
+          <h1>${esc(c.name)}</h1>
+          <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="badge ${esc(stateCls)}">${esc(stateTxt)}</span>
+            <span class="badge auth">${esc(authTxt)}</span>
+            ${c.source === 'config' ? '<span class="badge auth">config</span>' : ''}
+            <span style="color:var(--muted);font-size:13px">${Number(st.tool_count ?? c.tool_count ?? 0)} tool ditemukan</span>
+          </div>
+        </div>
+        <div class="detail-actions">${detailActions.join('')}</div>
+      </div>
+
+      <div class="grid" style="margin-top:18px">
+        <div class="kv"><div class="k">ID connector</div><div class="v"><code>${esc(c.id)}</code></div></div>
+        <div class="kv"><div class="k">Prefix tool</div><div class="v"><code>${esc(c.prefix || c.id)}${esc(c.separator || '__')}&lt;tool&gt;</code></div></div>
+        <div class="kv"><div class="k">URL MCP</div><div class="v">${esc(c.url || '-')}</div></div>
+        <div class="kv"><div class="k">Transport</div><div class="v">${esc(c.transport || 'streamable_http')}</div></div>
+        <div class="kv"><div class="k">State</div><div class="v">${esc(stateTxt)}${st.seconds_in_state != null ? ` (${st.seconds_in_state}s)` : ''}</div></div>
+        <div class="kv"><div class="k">Gagal berturut-turut</div><div class="v">${Number(st.failed_attempts ?? 0)}</div></div>
+      </div>
+      ${st.last_error ? `<div class="banner" style="margin-top:12px;background:#2a1518;border-color:#6b2533;color:#fca5a5">Error terakhir: ${esc(st.last_error)}</div>` : ''}
+
+      <div class="section-title">
+        <span>Izin Tool (${tools.length})</span>
+        <button id="d-save" class="primary sm">Simpan izin</button>
+      </div>
+      <div class="presets">
+        <button class="sm" data-preset="allow_all">Always allow semua</button>
+        <button class="sm" data-preset="ask_all">Always ask semua</button>
+        <button class="sm" data-preset="deny_all">Tolak semua</button>
+        <button class="sm" data-preset="readonly">Allow read-only, ask sisanya</button>
+        <button class="sm" data-preset="reset">Reset ke default</button>
+      </div>
+      <div class="hint" style="margin-bottom:12px">
+        <b>Always allow</b>: tool langsung dijalankan. <b>Always ask</b>: panggilan ditolak sampai Anda menekan "Setujui sekali" (berlaku 5 menit untuk 1 panggilan). <b>Tolak</b>: tool tidak bisa dipanggil.
+      </div>
+      ${tools.length === 0
+        ? '<div class="empty">Belum ada tool yang ter-discovery. Pastikan connector tersambung (klik Reconnect) atau selesaikan login OAuth.</div>'
+        : `<table class="tools">
+            <thead><tr><th>Tool</th><th>Izin</th><th>Aksi</th></tr></thead>
+            <tbody>${tools.map(toolRow).join('')}</tbody>
+          </table>`}
+    `;
+
+    const q = (s) => $('detail-body').querySelector(s);
+    if (q('#d-oauth')) q('#d-oauth').addEventListener('click', () => startOAuth(currentDetailId));
+    if (q('#d-reconnect')) q('#d-reconnect').addEventListener('click', async () => {
+      try { await api('/admin/api/connectors/' + encodeURIComponent(currentDetailId) + '/reconnect', { method: 'POST' }); showToast('Reconnect diminta.'); setTimeout(() => loadDetail(currentDetailId).catch(() => {}), 1200); }
+      catch (e) { showToast(e.message, true); }
+    });
+    if (q('#d-delete')) q('#d-delete').addEventListener('click', () => onDelete(currentDetailId, c.name, true));
+    q('#d-save').addEventListener('click', savePermissions);
+    $('detail-body').querySelectorAll('select[data-tool]').forEach((s) => s.addEventListener('change', () => { detailDirty = true; }));
+    $('detail-body').querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api('/admin/api/connectors/' + encodeURIComponent(currentDetailId) + '/preset', { method: 'POST', body: JSON.stringify({ preset: b.dataset.preset }) });
+        detailDirty = false;
+        showToast('Preset izin diterapkan.');
+        await loadDetail(currentDetailId);
+      } catch (e) { showToast(e.message, true); }
+    }));
+    $('detail-body').querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api('/admin/api/connectors/' + encodeURIComponent(currentDetailId) + '/approve', { method: 'POST', body: JSON.stringify({ tool: b.dataset.approve }) });
+        showToast('Disetujui untuk 1 panggilan berikutnya (berlaku 5 menit).');
+      } catch (e) { showToast(e.message, true); }
+    }));
+  }
+
+  function toolRow(t) {
+    const sel = (v) => ['allow', 'ask', 'deny'].includes(v) ? v : 'allow';
+    return `<tr>
+      <td>
+        <div class="tname">${esc(t.public || t.name)}</div>
+        <div class="tdesc">${t.name !== t.public ? 'asli: <code>' + esc(t.name) + '</code> · ' : ''}${esc(t.description || 'Tidak ada deskripsi')}</div>
+      </td>
+      <td class="perm">
+        <select data-tool="${esc(t.name)}">
+          <option value="allow" ${sel(t.permission) === 'allow' ? 'selected' : ''}>Always allow</option>
+          <option value="ask" ${sel(t.permission) === 'ask' ? 'selected' : ''}>Always ask</option>
+          <option value="deny" ${sel(t.permission) === 'deny' ? 'selected' : ''}>Tolak</option>
+        </select>
+      </td>
+      <td style="width:130px">
+        ${sel(t.permission) === 'ask' ? `<button class="sm" data-approve="${esc(t.name)}">Setujui sekali</button>` : '<span style="color:var(--muted);font-size:12px">—</span>'}
+      </td>
+    </tr>`;
+  }
+
+  async function savePermissions() {
+    const permissions = {};
+    $('detail-body').querySelectorAll('select[data-tool]').forEach((s) => { permissions[s.dataset.tool] = s.value; });
+    try {
+      await api('/admin/api/connectors/' + encodeURIComponent(currentDetailId) + '/permissions', { method: 'PUT', body: JSON.stringify({ permissions }) });
+      detailDirty = false;
+      showToast('Izin tool tersimpan.');
+      await loadDetail(currentDetailId);
+    } catch (e) { showToast(e.message, true); }
+  }
+
+  // ---------------- wiring ----------------
+  $('login-btn').addEventListener('click', login);
+  $('token-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+  $('logout-btn').addEventListener('click', () => logout(false));
+  $('detail-logout-btn').addEventListener('click', () => logout(false));
+  $('back-btn').addEventListener('click', () => { currentDetailId = null; setView('home'); loadHome().catch(() => {}); });
+
+  // auto-login bila token tersimpan di sessionStorage
+  (async () => {
+    if (!token) return;
+    try {
+      await api('/admin/api/connectors');
+      setView('home');
+      await loadHome();
+    } catch (_) { logout(true); }
+  })();
+})();
+</script>
+</body>
+</html>

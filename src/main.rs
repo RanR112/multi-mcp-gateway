@@ -1,6 +1,10 @@
+mod admin;
+mod auth;
 mod config;
 mod gateway;
 mod namespace;
+mod oauth;
+mod store;
 mod upstream;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -20,11 +24,12 @@ use rmcp::transport::streamable_http_server::{
 };
 use serde_json::json;
 use subtle::ConstantTimeEq;
-use tokio_util::sync::CancellationToken;
 
 use crate::{
+    admin::{AdminState, api_router, callback_router, ui_index},
     config::Config,
     gateway::{Gateway, Registry},
+    store::Store,
     upstream::Health,
 };
 
@@ -60,7 +65,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Token autentikasi klien (Claude, dsb.). Dibaca sekali dari env; tidak pernah dicatat.
+    // Token autentikasi klien (Claude, dashboard, dsb.). Dibaca sekali dari env; tidak pernah dicatat.
     let auth_token: Option<Arc<Vec<u8>>> = match &cfg.server.auth_token_env {
         Some(name) => {
             let token = std::env::var(name)
@@ -71,14 +76,22 @@ async fn main() -> Result<()> {
             Some(Arc::new(token.into_bytes()))
         }
         None => {
-            tracing::warn!("server berjalan TANPA autentikasi (hanya aman di loopback)");
+            tracing::warn!("server berjalan TANPA autentikasi (hanya aman di loopback); dashboard UI nonaktif");
             None
         }
     };
 
-    let shutdown = CancellationToken::new();
-    let registry = Registry::new(cfg.clone());
-    let supervisors = registry.start(&shutdown);
+    // State dinamis: connector tambahan, izin tool, sesi OAuth.
+    let store = Arc::new(Store::from_env());
+    let persisted = store.load().await.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "gagal memuat state; mulai dari kosong");
+        Default::default()
+    });
+    let registry = Registry::new(cfg.clone(), store.clone());
+    registry.hydrate(persisted).await;
+
+    let shutdown = registry.shutdown_token();
+    let supervisors = registry.start();
 
     // Sisi server MCP untuk Claude.
     let mut http_cfg = StreamableHttpServerConfig::default()
@@ -110,14 +123,21 @@ async fn main() -> Result<()> {
     let mut mcp = Router::new()
         .route_service(&path, make_service())
         .route_service(&format!("{path}/"), make_service());
-    if let Some(token) = auth_token {
+    if let Some(token) = auth_token.clone() {
         mcp = mcp.layer(middleware::from_fn_with_state(token, require_bearer));
     }
 
-    let app = Router::new()
+    let mut app = Router::new()
+        .route("/", get(ui_index))
         .route("/healthz", get(healthz))
         .with_state(registry.clone())
         .merge(mcp);
+
+    // Dashboard hanya aktif bila bearer token dikonfigurasi.
+    if let Some(token) = auth_token {
+        let state = AdminState::new(registry.clone(), store.clone(), token.to_vec());
+        app = app.merge(api_router(state.clone())).merge(callback_router(state));
+    }
 
     let listener = tokio::net::TcpListener::bind(&cfg.server.listen)
         .await

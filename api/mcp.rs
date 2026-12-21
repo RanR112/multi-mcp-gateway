@@ -5,17 +5,27 @@
 //!   * mode stateless rmcp (tanpa sesi di memori) — setiap request berdiri sendiri;
 //!   * Registry + supervisor upstream dibuat sekali per instance, lalu dipakai ulang
 //!     oleh request berikutnya selama instance masih hangat;
-//!   * sebelum melayani request, handler menunggu koneksi/discovery upstream selesai
+//!   * sebelum melayani request MCP, handler menunggu koneksi/discovery upstream selesai
 //!     (dibatasi MMG_READY_TIMEOUT_SECS) supaya katalog tool tidak kosong saat cold start.
 //!
+//! Satu fungsi melayani semuanya: UI (`/`), API dashboard (`/admin/api/*`), callback
+//! OAuth (`/admin/oauth/callback`), health (`/healthz`), dan endpoint MCP (`/mcp`).
 //! Konfigurasi ditanam dari `mmg.vercel.toml` saat build (atau path di env MMG_CONFIG).
 
+#[path = "../src/admin.rs"]
+mod admin;
+#[path = "../src/auth.rs"]
+mod auth;
 #[path = "../src/config.rs"]
 mod config;
 #[path = "../src/gateway.rs"]
 mod gateway;
 #[path = "../src/namespace.rs"]
 mod namespace;
+#[path = "../src/oauth.rs"]
+mod oauth;
+#[path = "../src/store.rs"]
+mod store;
 #[path = "../src/upstream.rs"]
 mod upstream;
 
@@ -35,13 +45,14 @@ use rmcp::transport::streamable_http_server::{
 };
 use serde_json::json;
 use subtle::ConstantTimeEq;
-use tokio_util::sync::CancellationToken;
 use tower::ServiceBuilder;
 use vercel_runtime::{Error, axum::VercelLayer};
 
 use crate::{
+    admin::{AdminState, api_router, callback_router, ui_index},
     config::Config,
     gateway::{Gateway, Registry},
+    store::Store,
     upstream::Health,
 };
 
@@ -104,15 +115,20 @@ async fn build_app() -> anyhow::Result<Router> {
     }
 
     // Registry hidup selama instance hidup; tidak pernah di-cancel.
-    let shutdown = CancellationToken::new();
-    let registry = Registry::new(cfg.clone());
-    let _supervisors = registry.start(&shutdown);
+    let store = Arc::new(Store::from_env());
+    let persisted = store.load().await.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "gagal memuat state; mulai dari kosong");
+        Default::default()
+    });
+    let registry = Registry::new(cfg.clone(), store.clone());
+    registry.hydrate(persisted).await;
+    let _supervisors = registry.start();
 
     // Stateless: legacy_session_mode = false (default) + respons JSON langsung.
     let mut http_cfg = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_cancellation_token(shutdown.child_token())
+        .with_cancellation_token(registry.shutdown_token().child_token())
         .with_max_request_body_bytes(cfg.server.max_request_body_bytes);
     if !cfg.server.allowed_hosts.is_empty() {
         http_cfg = http_cfg.with_allowed_hosts(cfg.server.allowed_hosts.clone());
@@ -132,23 +148,29 @@ async fn build_app() -> anyhow::Result<Router> {
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(10);
+    let token_bytes = token.into_bytes();
     let state = App {
-        registry,
-        token: Arc::new(token.into_bytes()),
+        registry: registry.clone(),
+        token: Arc::new(token_bytes.clone()),
         ready_timeout: Duration::from_secs(ready_secs),
     };
 
-    // Rewrite di vercel.json mengarahkan /mcp, /mcp/ dan /healthz ke fungsi ini, jadi
-    // semua path selain /healthz dianggap endpoint MCP.
+    // Rute MCP: semua path yang tidak ditangani rute spesifik di bawah (fallback),
+    // termasuk /mcp dan /mcp/ (rewrite Vercel meneruskan path asli).
     let guarded = Router::new()
         .fallback_service(mcp)
         .layer(middleware::from_fn_with_state(state.clone(), wait_ready))
         .layer(middleware::from_fn_with_state(state.clone(), require_bearer));
 
+    let admin_state = AdminState::new(registry.clone(), store.clone(), token_bytes);
+
     Ok(Router::new()
+        .route("/", get(ui_index))
         .route("/healthz", get(healthz))
         .route("/api/mcp/healthz", get(healthz))
         .with_state(state)
+        .merge(api_router(admin_state.clone()))
+        .merge(callback_router(admin_state))
         .merge(guarded))
 }
 

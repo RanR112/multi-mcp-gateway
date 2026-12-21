@@ -141,6 +141,9 @@ pub struct UpstreamConfig {
     pub url: Option<String>,
     /// Env var berisi bearer token upstream.
     pub bearer_token_env: Option<String>,
+    /// Bearer token literal (dipakai connector yang ditambahkan lewat UI).
+    /// Tidak pernah dicatat ke log.
+    pub bearer_token: Option<String>,
     /// `Nama-Header = "NAMA_ENV"` — header tambahan yang nilainya dari env.
     #[serde(default)]
     pub headers_from_env: BTreeMap<String, String>,
@@ -222,8 +225,8 @@ impl Config {
                     if u.command.as_deref().is_none_or(str::is_empty) {
                         bail!("upstream '{}': transport stdio butuh 'command'", u.id);
                     }
-                    if u.url.is_some() || u.bearer_token_env.is_some() || !u.headers_from_env.is_empty() {
-                        bail!("upstream '{}': url/bearer_token_env/headers_from_env hanya untuk streamable_http", u.id);
+                    if u.url.is_some() || u.bearer_token_env.is_some() || u.bearer_token.is_some() || !u.headers_from_env.is_empty() {
+                        bail!("upstream '{}': url/bearer_token_env/bearer_token/headers_from_env hanya untuk streamable_http", u.id);
                     }
                 }
                 TransportKind::StreamableHttp => {
@@ -275,8 +278,7 @@ fn validate_ident(what: &str, value: &str, separator: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_upstream_url(id: &str, raw: &str, allow_insecure: bool) -> Result<()> {
-    let url = url::Url::parse(raw).with_context(|| format!("upstream '{id}': url '{}' tidak valid", redact_url(raw)))?;
+pub(crate) fn validate_upstream_url(id: &str, raw: &str, allow_insecure: bool) -> Result<()> {    let url = url::Url::parse(raw).with_context(|| format!("upstream '{id}': url '{}' tidak valid", redact_url(raw)))?;
     if !url.username().is_empty() || url.password().is_some() {
         bail!("upstream '{id}': jangan taruh kredensial di dalam URL; pakai bearer_token_env");
     }

@@ -6,11 +6,12 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
-    sync::{Arc, RwLock},
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, RwLock},
     time::Instant,
 };
 
+use anyhow::{Result, bail};
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     model::{
@@ -23,8 +24,10 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::Config,
+    auth::ConnectorAuth,
+    config::{Config, Protocol, TransportKind, UpstreamConfig},
     namespace::{is_exposed, public_name},
+    store::{PersistedState, Store, StoredConnector},
     upstream::{Health, Upstream, UpstreamStatus},
 };
 
@@ -40,37 +43,182 @@ pub struct Catalog {
     pub routes: HashMap<String, Route>,
 }
 
+/// Bangun konfigurasi upstream dari connector yang disimpan di store.
+pub fn upstream_config_from_record(rec: &StoredConnector) -> UpstreamConfig {
+    UpstreamConfig {
+        id: rec.id.clone(),
+        name: Some(rec.name.clone()),
+        enabled: true,
+        transport: TransportKind::StreamableHttp,
+        protocol: Protocol::Auto,
+        prefix: None,
+        command: None,
+        args: vec![],
+        cwd: None,
+        env: BTreeMap::new(),
+        env_from: BTreeMap::new(),
+        url: Some(rec.url.clone()),
+        bearer_token_env: None,
+        bearer_token: None,
+        headers_from_env: BTreeMap::new(),
+        allow_insecure_http: false,
+        allow_tools: vec![],
+        deny_tools: vec![],
+        call_timeout_secs: None,
+    }
+}
+
 pub struct Registry {
     cfg: Arc<Config>,
-    upstreams: Vec<Arc<Upstream>>,
+    upstreams: RwLock<Vec<Arc<Upstream>>>,
     catalog: RwLock<Arc<Catalog>>,
     status_tool_name: String,
+    shutdown: CancellationToken,
+    cancels: Mutex<HashMap<String, CancellationToken>>,
+    /// connector id -> (nama tool asli -> allow/ask/deny)
+    permissions: RwLock<HashMap<String, BTreeMap<String, String>>>,
+    store: Arc<Store>,
 }
 
 impl Registry {
-    pub fn new(cfg: Arc<Config>) -> Arc<Self> {
-        let upstreams = cfg.upstreams.iter().map(|u| Upstream::new(u.clone(), &cfg.gateway)).collect();
+    pub fn new(cfg: Arc<Config>, store: Arc<Store>) -> Arc<Self> {
+        let upstreams = cfg
+            .upstreams
+            .iter()
+            .map(|u| Upstream::new(u.clone(), &cfg.gateway, None))
+            .collect();
         let status_tool_name = public_name("gateway", &cfg.gateway.separator, "status");
         let reg = Arc::new(Self {
             cfg,
-            upstreams,
+            upstreams: RwLock::new(upstreams),
             catalog: RwLock::new(Arc::new(Catalog { tools: vec![], routes: HashMap::new() })),
             status_tool_name,
+            shutdown: CancellationToken::new(),
+            cancels: Mutex::new(HashMap::new()),
+            permissions: RwLock::new(HashMap::new()),
+            store,
         });
         reg.rebuild();
         reg
     }
 
-    /// Jalankan satu supervisor per upstream. Mengembalikan handle task-nya.
-    pub fn start(self: &Arc<Self>, shutdown: &CancellationToken) -> Vec<tokio::task::JoinHandle<()>> {
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
+    }
+
+    pub fn separator(&self) -> &str {
+        &self.cfg.gateway.separator
+    }
+
+    /// Muat izin + connector dinamis dari state yang dipersistensikan.
+    pub async fn hydrate(self: &Arc<Self>, state: PersistedState) {
+        {
+            let mut perms = self.permissions.write().unwrap();
+            for c in &state.connectors {
+                if !c.permissions.is_empty() {
+                    perms.insert(c.id.clone(), c.permissions.clone());
+                }
+            }
+            for (id, map) in &state.permissions {
+                perms.insert(id.clone(), map.clone());
+            }
+        }
+        for c in &state.connectors {
+            let exists = self.upstreams.read().unwrap().iter().any(|u| u.id() == c.id);
+            if exists {
+                continue;
+            }
+            if let Err(e) = self.add_dynamic(c) {
+                tracing::warn!(connector = %c.id, error = %e, "gagal memuat connector dari state");
+            }
+        }
+    }
+
+    /// Tambahkan connector dinamis dan langsung jalankan supervisornya.
+    pub fn add_dynamic(self: &Arc<Self>, rec: &StoredConnector) -> Result<Arc<Upstream>> {
+        if self.upstreams.read().unwrap().iter().any(|u| u.id() == rec.id) {
+            bail!("connector '{}' sudah ada", rec.id);
+        }
+        let auth = ConnectorAuth::new(self.store.clone(), rec.id.clone(), rec.auth.clone());
+        let ucfg = upstream_config_from_record(rec);
+        let up = Upstream::new(ucfg, &self.cfg.gateway, Some(auth));
+        self.upstreams.write().unwrap().push(up.clone());
+        self.permissions
+            .write()
+            .unwrap()
+            .entry(rec.id.clone())
+            .or_insert_with(|| rec.permissions.clone());
+        self.spawn_supervisor(up.clone());
+        self.rebuild();
+        Ok(up)
+    }
+
+    /// Tambahkan/ ganti upstream (dipakai setelah OAuth selesai).
+    pub fn replace_dynamic(self: &Arc<Self>, rec: &StoredConnector) -> Result<()> {
+        self.remove(&rec.id);
+        self.add_dynamic(rec)?;
+        Ok(())
+    }
+
+    pub fn remove(&self, id: &str) -> bool {
+        if let Some(cancel) = self.cancels.lock().unwrap().remove(id) {
+            cancel.cancel();
+        }
+        let mut ups = self.upstreams.write().unwrap();
+        let before = ups.len();
+        ups.retain(|u| u.id() != id);
+        let removed = ups.len() != before;
+        drop(ups);
+        self.permissions.write().unwrap().remove(id);
+        if removed {
+            self.rebuild();
+        }
+        removed
+    }
+
+    /// Apakah connector berasal dari file konfigurasi (tidak bisa dihapus lewat UI).
+    pub fn is_static(&self, id: &str) -> bool {
+        self.cfg.upstreams.iter().any(|u| u.id == id)
+    }
+
+    pub fn upstream(&self, id: &str) -> Option<Arc<Upstream>> {
         self.upstreams
+            .read()
+            .unwrap()
             .iter()
-            .map(|up| {
-                let reg = Arc::clone(self);
-                let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || reg.rebuild());
-                tokio::spawn(Arc::clone(up).run(self.cfg.gateway.clone(), on_change, shutdown.clone()))
-            })
-            .collect()
+            .find(|u| u.id() == id)
+            .cloned()
+    }
+
+    pub fn upstream_ids(&self) -> Vec<String> {
+        self.upstreams.read().unwrap().iter().map(|u| u.id().to_string()).collect()
+    }
+
+    /// Hentikan lalu jalankan ulang supervisor untuk satu upstream.
+    pub fn restart(self: &Arc<Self>, id: &str) -> bool {
+        let Some(up) = self.upstream(id) else { return false };
+        if let Some(cancel) = self.cancels.lock().unwrap().remove(id) {
+            cancel.cancel();
+        }
+        self.spawn_supervisor(up);
+        true
+    }
+
+    /// Jalankan satu supervisor per upstream yang ada saat ini.
+    pub fn start(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
+        let ups = self.upstreams.read().unwrap().clone();
+        ups.into_iter().map(|up| self.spawn_supervisor(up)).collect()
+    }
+
+    fn spawn_supervisor(self: &Arc<Self>, up: Arc<Upstream>) -> tokio::task::JoinHandle<()> {
+        let cancel = self.shutdown.child_token();
+        self.cancels
+            .lock()
+            .unwrap()
+            .insert(up.id().to_string(), cancel.clone());
+        let reg = Arc::clone(self);
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || reg.rebuild());
+        tokio::spawn(Arc::clone(&up).run(self.cfg.gateway.clone(), on_change, cancel))
     }
 
     pub fn catalog(&self) -> Arc<Catalog> {
@@ -78,7 +226,49 @@ impl Registry {
     }
 
     pub fn status(&self) -> Vec<UpstreamStatus> {
-        self.upstreams.iter().map(|u| u.status()).collect()
+        self.upstreams.read().unwrap().iter().map(|u| u.status()).collect()
+    }
+
+    // ------------------------------------------------------------ izin tool
+
+    /// Izin efektif untuk satu tool asli; default `allow`.
+    pub fn permission(&self, connector_id: &str, tool: &str) -> String {
+        self.permissions
+            .read()
+            .unwrap()
+            .get(connector_id)
+            .and_then(|m| m.get(tool))
+            .cloned()
+            .unwrap_or_else(|| "allow".to_string())
+    }
+
+    pub fn permissions_of(&self, connector_id: &str) -> BTreeMap<String, String> {
+        self.permissions
+            .read()
+            .unwrap()
+            .get(connector_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_permissions(&self, connector_id: &str, map: BTreeMap<String, String>) {
+        self.permissions
+            .write()
+            .unwrap()
+            .insert(connector_id.to_string(), map);
+    }
+
+    /// Tool asli yang ditemukan dari upstream (hanya bila tersambung).
+    pub fn tools_of(&self, connector_id: &str) -> Vec<Tool> {
+        self.upstream(connector_id)
+            .map(|u| u.discovered_tools())
+            .unwrap_or_default()
+    }
+
+    /// Cek & konsumsi persetujuan sekali pakai untuk tool berizin `ask`.
+    pub async fn consume_approval(&self, connector_id: &str, tool: &str) -> bool {
+        let key = format!("mmg:approve:{connector_id}:{tool}");
+        self.store.take_flag(&key).await.unwrap_or(false)
     }
 
     /// Bangun ulang katalog dari upstream yang sedang tersambung. Tool dari upstream
@@ -92,7 +282,7 @@ impl Registry {
             tools.push(self.status_tool());
         }
 
-        for up in &self.upstreams {
+        for up in self.upstreams.read().unwrap().iter() {
             for tool in up.discovered_tools() {
                 let original = tool.name.to_string();
                 if !is_exposed(&up.cfg.allow_tools, &up.cfg.deny_tools, &original) {
@@ -193,6 +383,28 @@ impl ServerHandler for Gateway {
             ));
         };
         let upstream = &route.upstream;
+
+        // Kebijakan izin per tool (diatur dari dashboard UI).
+        match self.registry.permission(&upstream.cfg.id, &route.original).as_str() {
+            "deny" => {
+                tracing::info!(upstream = %upstream.id(), tool = %public, "ditolak kebijakan (deny)");
+                return Ok(tool_error(format!(
+                    "Tool '{public}' ditolak oleh kebijakan gateway (Always deny)."
+                )));
+            }
+            "ask" => {
+                if !self.registry.consume_approval(&upstream.cfg.id, &route.original).await {
+                    tracing::info!(upstream = %upstream.id(), tool = %public, "menunggu persetujuan (ask)");
+                    return Ok(tool_error(format!(
+                        "Tool '{public}' menunggu persetujuan (Always ask). Buka dashboard MMG, pilih \
+                         connector ini, lalu klik 'Setujui sekali' untuk mengizinkan panggilan berikutnya \
+                         atau ubah izinnya menjadi Always allow."
+                    )));
+                }
+            }
+            _ => {}
+        }
+
         let Some(peer) = upstream.connected_peer() else {
             return Ok(tool_error(format!(
                 "Upstream '{}' sedang tidak tersambung. Coba lagi sebentar.",

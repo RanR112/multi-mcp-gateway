@@ -25,7 +25,10 @@ use serde::Serialize;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{GatewaySection, Protocol, TransportKind, UpstreamConfig, redact_url};
+use crate::{
+    auth::ConnectorAuth,
+    config::{GatewaySection, Protocol, TransportKind, UpstreamConfig, redact_url},
+};
 
 /// Variabel environment dasar yang diteruskan ke child stdio. Selain ini (dan yang
 /// dideklarasikan eksplisit di `env` / `env_from`) environment gateway TIDAK diwariskan,
@@ -69,6 +72,8 @@ pub struct UpstreamStatus {
 pub struct Upstream {
     pub cfg: UpstreamConfig,
     pub call_timeout: Duration,
+    /// Kredensial dinamis (bearer literal / OAuth). `None` = kredensial dari env config.
+    pub auth: Option<Arc<ConnectorAuth>>,
     inner: Mutex<Inner>,
     /// Dibangunkan saat upstream memberi tahu tool berubah, atau saat pemanggilan gagal.
     kick: Arc<Notify>,
@@ -77,12 +82,13 @@ pub struct Upstream {
 }
 
 impl Upstream {
-    pub fn new(cfg: UpstreamConfig, gateway: &GatewaySection) -> Arc<Self> {
+    pub fn new(cfg: UpstreamConfig, gateway: &GatewaySection, auth: Option<Arc<ConnectorAuth>>) -> Arc<Self> {
         let call_timeout = Duration::from_secs(cfg.call_timeout_secs.unwrap_or(gateway.call_timeout_secs));
         let health = if cfg.enabled { Health::Connecting } else { Health::Disabled };
         Arc::new(Self {
             cfg,
             call_timeout,
+            auth,
             inner: Mutex::new(Inner {
                 health,
                 peer: None,
@@ -223,7 +229,12 @@ impl Upstream {
             TransportKind::StreamableHttp => {
                 let url = self.cfg.url.as_deref().context("url kosong")?;
                 let mut tcfg = StreamableHttpClientTransportConfig::with_uri(url.to_string());
-                if let Some(env_name) = &self.cfg.bearer_token_env {
+                if let Some(auth) = &self.auth {
+                    if let Some(token) = auth.bearer().await? {
+                        self.remember_secret(&token);
+                        tcfg = tcfg.auth_header(token);
+                    }
+                } else if let Some(env_name) = &self.cfg.bearer_token_env {
                     let token = std::env::var(env_name)
                         .with_context(|| format!("env var '{env_name}' (bearer token) belum diset"))?;
                     self.remember_secret(&token);
