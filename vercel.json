@@ -1,10 +1,4 @@
 {
-  "functions": {
-    "api/mcp.rs": {
-      "maxDuration": 60,
-      "includeFiles": "mmg.vercel.toml"
-    }
-  },
   "rewrites": [
     { "source": "/mcp", "destination": "/api/mcp" },
     { "source": "/mcp/", "destination": "/api/mcp" },

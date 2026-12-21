@@ -8,7 +8,7 @@
 //!   * sebelum melayani request, handler menunggu koneksi/discovery upstream selesai
 //!     (dibatasi MMG_READY_TIMEOUT_SECS) supaya katalog tool tidak kosong saat cold start.
 //!
-//! Konfigurasi dibaca dari `mmg.vercel.toml` (atau path di env MMG_CONFIG).
+//! Konfigurasi ditanam dari `mmg.vercel.toml` saat build (atau path di env MMG_CONFIG).
 
 #[path = "../src/config.rs"]
 mod config;
@@ -68,8 +68,17 @@ async fn main() -> Result<(), Error> {
 }
 
 async fn build_app() -> anyhow::Result<Router> {
-    let path = std::env::var("MMG_CONFIG").unwrap_or_else(|_| "mmg.vercel.toml".into());
-    let cfg = Arc::new(Config::load(&PathBuf::from(path))?);
+    // Config ditanam ke dalam binary (tidak perlu includeFiles di vercel.json).
+    // MMG_CONFIG boleh dipakai untuk menimpa dengan file lain.
+    let path = match std::env::var("MMG_CONFIG") {
+        Ok(p) => PathBuf::from(p),
+        Err(_) => {
+            let p = std::env::temp_dir().join("mmg.vercel.toml");
+            std::fs::write(&p, include_str!("../mmg.vercel.toml")).context("gagal menulis config sementara")?;
+            p
+        }
+    };
+    let cfg = Arc::new(Config::load(&path)?);
 
     let env_name = cfg
         .server
