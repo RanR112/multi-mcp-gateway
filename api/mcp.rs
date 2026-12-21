@@ -62,7 +62,19 @@ async fn main() -> Result<(), Error> {
         .without_time()
         .init();
 
-    let app = build_app().await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(format!("{e:#}")))?;
+    // Jika startup gagal (env/config salah), jangan crash: layani pesan diagnosa supaya
+    // penyebabnya terlihat dari curl, bukan hanya FUNCTION_INVOCATION_FAILED.
+    let app = match build_app().await {
+        Ok(app) => app,
+        Err(e) => {
+            let msg = format!("{e:#}");
+            tracing::error!(error = %msg, "startup gagal");
+            Router::new().fallback(move || {
+                let msg = msg.clone();
+                async move { (StatusCode::SERVICE_UNAVAILABLE, format!("MMG startup gagal: {msg}\n")) }
+            })
+        }
+    };
     let service = ServiceBuilder::new().layer(VercelLayer::new()).service(app);
     vercel_runtime::run(service).await
 }
