@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     auth::ConnectorAuth,
+    claude::{self, SharedIdentitySecret},
     config::{Config, Protocol, TransportKind, UpstreamConfig},
     namespace::{is_exposed, public_name},
     store::{PersistedState, Store, StoredConnector},
@@ -411,11 +412,31 @@ impl Registry {
 #[derive(Clone)]
 pub struct Gateway {
     registry: Arc<Registry>,
+    /// Ada hanya pada service yang terpasang di URL akun Claude (`/claude/<token>/mcp`).
+    claude_account: Option<String>,
+    /// Secret HMAC untuk menandatangani envelope identitas ke upstream Iris.
+    iris_identity_secret: Option<SharedIdentitySecret>,
 }
 
 impl Gateway {
     pub fn new(registry: Arc<Registry>) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            claude_account: None,
+            iris_identity_secret: None,
+        }
+    }
+
+    pub fn with_claude(
+        registry: Arc<Registry>,
+        claude_account: Option<String>,
+        iris_identity_secret: Option<SharedIdentitySecret>,
+    ) -> Self {
+        Self {
+            registry,
+            claude_account,
+            iris_identity_secret,
+        }
     }
 }
 
@@ -494,6 +515,24 @@ impl ServerHandler for Gateway {
         let mut params = request;
         params.name = Cow::Owned(route.original.clone());
         params.meta = None;
+
+        // Field identitas internal tidak boleh datang dari klien. Untuk panggilan
+        // dari URL akun Claude ke upstream Iris, gateway membuang account_id/provider
+        // bebas lalu menandatangani identitas slot yang ditetapkan server.
+        claude::strip_identity(&mut params.arguments);
+        if claude::is_iris_upstream(&upstream.cfg.id)
+            && let Some(account_id) = self.claude_account.as_deref()
+            && !claude::attach_identity(
+                &mut params.arguments,
+                account_id,
+                self.iris_identity_secret.as_deref(),
+            )
+        {
+            return Ok(tool_error(format!(
+                "Identitas akun Claude belum dikonfigurasi di gateway (env {} belum diset).",
+                claude::IDENTITY_SECRET_ENV
+            )));
+        }
 
         let started = Instant::now();
         let outcome = tokio::select! {

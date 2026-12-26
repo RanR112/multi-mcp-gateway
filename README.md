@@ -13,6 +13,28 @@ Tersedia juga dashboard web untuk mengelola connector, izin tool, dan login OAut
 Buka `http://127.0.0.1:8080/` lalu login dengan `MMG_AUTH_TOKEN`.
 Lihat `mmg.example.toml`. Health check: `GET /healthz`. Status upstream: tool `gateway__status`.
 
+## Akun Claude 1-4 (opsional, sinkronisasi Iris)
+
+Untuk memberi empat akun Claude identitas tetap `claude-1`..`claude-4` tanpa
+membiarkan Claude mengisi `account_id`/`provider`:
+
+    export MMG_CLAUDE_LINK_SECRET="$(openssl rand -hex 32)"   # min. 32 karakter
+    export MMG_IRIS_IDENTITY_SECRET="$(openssl rand -hex 32)" # min. 32 karakter, samakan dengan IRIS_GATEWAY_IDENTITY_SECRET di Iris Relay
+    ./target/release/multi-mcp-gateway --config mmg.toml --claude-urls https://gateway.example.com
+
+Perintah `--claude-urls` mencetak empat URL `/claude/<token-unik>/mcp` berlabel
+`Claude 1`..`Claude 4` (deterministik dari `MMG_CLAUDE_LINK_SECRET`). Path akun
+tersebut memakai token URL sebagai kredensial sehingga tidak memerlukan bearer
+global `/mcp`; jangan tampilkan URL-nya di log atau bagikan. Untuk panggilan ke
+upstream yang id-nya `iris`, gateway membuang `account_id`/`provider` dari klien,
+menandatangani envelope `_iris_identity` dengan `MMG_IRIS_IDENTITY_SECRET`, dan
+Iris Relay memverifikasinya. Field internal itu selalu dibuang dari panggilan klien
+biasa dan tidak pernah diteruskan ke upstream non-Iris. Tanpa kedua env tersebut,
+gateway berjalan seperti sebelumnya.
+
+Panduan pemetaan profil Chrome dan skill per akun ada di repo Iris:
+`docs/claude-chrome-sync.md` dan `skills/iris-claude-sync/INSTALL.md`.
+
 ## Dashboard UI
 
 - **Login**: masukkan `MMG_AUTH_TOKEN` (bearer token yang sama dengan endpoint `/mcp`).
@@ -48,6 +70,8 @@ Token upstream disimpan di store tersebut; jaga akses ke store dan env var.
 `/(.*)` ke `/api/mcp` supaya satu fungsi melayani UI (`/`), API dashboard (`/admin/api/*`),
 callback OAuth (`/admin/oauth/callback`), health (`/healthz`), dan MCP (`/mcp`).
 Env var yang diperlukan: `MMG_AUTH_TOKEN`, plus kredensial Vercel KV/Upstash Redis.
+Untuk sinkronisasi Claude 1-4, tambahkan juga `MMG_CLAUDE_LINK_SECRET` dan
+`MMG_IRIS_IDENTITY_SECRET` (sama dengan `IRIS_GATEWAY_IDENTITY_SECRET` di Iris Relay).
 Config deployment ada di `mmg.vercel.toml` (ditanam saat build). Timeout koneksi/discovery
 diset longgar (25 detik) dan `maxDuration` fungsi 60 detik karena upstream serverless bisa
 cold start lebih lama. Setiap request menyinkronkan registry dari store bersama sehingga

@@ -1,5 +1,6 @@
 mod admin;
 mod auth;
+mod claude;
 mod config;
 mod gateway;
 mod namespace;
@@ -42,6 +43,9 @@ struct Cli {
     /// Validasi konfigurasi lalu keluar.
     #[arg(long)]
     check: bool,
+    /// Cetak empat URL connector Claude 1-4 (memakai MMG_CLAUDE_LINK_SECRET).
+    #[arg(long, value_name = "BASE_URL")]
+    claude_urls: Option<String>,
 }
 
 #[tokio::main]
@@ -64,6 +68,27 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
+
+    let claude_links = claude::load_account_links()?;
+    if let Some(base_url) = cli.claude_urls.as_deref() {
+        if claude_links.is_empty() {
+            bail!(
+                "env '{}' belum diset; tidak ada URL akun Claude yang bisa dibuat",
+                claude::LINK_SECRET_ENV
+            );
+        }
+        for link in &claude_links {
+            println!(
+                "Claude {}: {}",
+                link.slot,
+                claude::public_url(base_url, &link.token)
+            );
+        }
+        return Ok(());
+    }
+    let identity_secret = claude::load_identity_secret()?;
+    claude::ensure_identity_for_links(&claude_links, identity_secret.as_deref())?;
+    let identity_arc = claude::identity_arc(identity_secret);
 
     // Token autentikasi klien (Claude, dashboard, dsb.). Dibaca sekali dari env; tidak pernah dicatat.
     let auth_token: Option<Arc<Vec<u8>>> = match &cfg.server.auth_token_env {
@@ -127,11 +152,40 @@ async fn main() -> Result<()> {
         mcp = mcp.layer(middleware::from_fn_with_state(token, require_bearer));
     }
 
+    // Empat endpoint akun Claude: URL unik per slot adalah kredensial konektornya,
+    // jadi jalur ini tidak memakai bearer global /mcp dan tidak diberitakan tokennya.
+    let mut account_routes = Router::new();
+    for link in &claude_links {
+        let base = claude::account_path(&link.token);
+        for suffix in ["", "/"] {
+            let registry_for_account = registry.clone();
+            let account_id = link.account_id.to_string();
+            let secret_for_account = identity_arc.clone();
+            let account_http_cfg = http_cfg.clone();
+            let service = StreamableHttpService::new(
+                move || {
+                    Ok(Gateway::with_claude(
+                        registry_for_account.clone(),
+                        Some(account_id.clone()),
+                        secret_for_account.clone(),
+                    ))
+                },
+                LocalSessionManager::default().into(),
+                account_http_cfg,
+            );
+            account_routes = account_routes.route_service(&format!("{base}{suffix}"), service);
+        }
+    }
+    if !claude_links.is_empty() {
+        tracing::info!(accounts = claude_links.len(), "endpoint akun Claude aktif");
+    }
+
     let mut app = Router::new()
         .route("/", get(ui_index))
         .route("/healthz", get(healthz))
         .with_state(registry.clone())
-        .merge(mcp);
+        .merge(mcp)
+        .merge(account_routes);
 
     // Dashboard hanya aktif bila bearer token dikonfigurasi.
     if let Some(token) = auth_token {

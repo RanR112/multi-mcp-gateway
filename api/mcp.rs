@@ -16,6 +16,8 @@
 mod admin;
 #[path = "../src/auth.rs"]
 mod auth;
+#[path = "../src/claude.rs"]
+mod claude;
 #[path = "../src/config.rs"]
 mod config;
 #[path = "../src/gateway.rs"]
@@ -61,6 +63,9 @@ struct App {
     registry: Arc<Registry>,
     token: Arc<Vec<u8>>,
     ready_timeout: Duration,
+    /// Tautan akun Claude yang endpoint path-nya boleh memakai token URL
+    /// sebagai kredensial, bukan bearer global `/mcp`.
+    claude_accounts: Arc<Vec<claude::ClaudeAccountLink>>,
 }
 
 #[tokio::main]
@@ -102,6 +107,10 @@ async fn build_app() -> anyhow::Result<Router> {
         }
     };
     let cfg = Arc::new(Config::load(&path)?);
+    let claude_links = claude::load_account_links()?;
+    let identity_secret = claude::load_identity_secret()?;
+    claude::ensure_identity_for_links(&claude_links, identity_secret.as_deref())?;
+    let identity_arc = claude::identity_arc(identity_secret);
 
     let env_name = cfg
         .server
@@ -141,8 +150,31 @@ async fn build_app() -> anyhow::Result<Router> {
     let mcp = StreamableHttpService::new(
         move || Ok(Gateway::new(reg_for_service.clone())),
         LocalSessionManager::default().into(),
-        http_cfg,
+        http_cfg.clone(),
     );
+
+    let mut account_routes = Router::new();
+    for link in &claude_links {
+        let base = claude::account_path(&link.token);
+        for suffix in ["", "/"] {
+            let registry_for_account = registry.clone();
+            let account_id = link.account_id.to_string();
+            let secret_for_account = identity_arc.clone();
+            let account_http_cfg = http_cfg.clone();
+            let service = StreamableHttpService::new(
+                move || {
+                    Ok(Gateway::with_claude(
+                        registry_for_account.clone(),
+                        Some(account_id.clone()),
+                        secret_for_account.clone(),
+                    ))
+                },
+                LocalSessionManager::default().into(),
+                account_http_cfg,
+            );
+            account_routes = account_routes.route_service(&format!("{base}{suffix}"), service);
+        }
+    }
 
     let ready_secs = std::env::var("MMG_READY_TIMEOUT_SECS")
         .ok()
@@ -153,11 +185,13 @@ async fn build_app() -> anyhow::Result<Router> {
         registry: registry.clone(),
         token: Arc::new(token_bytes.clone()),
         ready_timeout: Duration::from_secs(ready_secs),
+        claude_accounts: Arc::new(claude_links),
     };
 
-    // Rute MCP: semua path yang tidak ditangani rute spesifik di bawah (fallback),
-    // termasuk /mcp dan /mcp/ (rewrite Vercel meneruskan path asli).
+    // Rute akun Claude terdaftar eksplisit; fallback melayani `/mcp` dan `/mcp/`
+    // (rewrite Vercel meneruskan path asli).
     let guarded = Router::new()
+        .merge(account_routes)
         .fallback_service(mcp)
         .layer(middleware::from_fn_with_state(state.clone(), guard_mcp));
 
@@ -178,15 +212,19 @@ async fn build_app() -> anyhow::Result<Router> {
 /// 2. sinkronkan state dari store bersama (connector/kredensial/izin dari instance lain);
 /// 3. tunggu sebentar sampai tidak ada upstream yang masih `Connecting`.
 async fn guard_mcp(State(app): State<App>, req: Request, next: Next) -> Response {
-    let presented = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    let ok = presented.is_some_and(|t| bool::from(t.as_bytes().ct_eq(app.token.as_slice())));
-    if !ok {
-        return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "unauthorized")
-            .into_response();
+    // URL akun Claude membawa token rahasia unik di path; endpoint-nya
+    // didaftarkan hanya untuk token yang cocok, jadi tidak perlu bearer global.
+    if !claude::matches_account_path(req.uri().path(), &app.claude_accounts) {
+        let presented = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "));
+        let ok = presented.is_some_and(|t| bool::from(t.as_bytes().ct_eq(app.token.as_slice())));
+        if !ok {
+            return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "unauthorized")
+                .into_response();
+        }
     }
     if let Err(e) = app.registry.sync_from_store().await {
         tracing::warn!(error = %e, "gagal sinkronisasi state dari store");
